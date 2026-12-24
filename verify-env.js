@@ -1,73 +1,13 @@
 require('dotenv').config();
 
-const requiredVars = {
-  'Core': ['NODE_ENV', 'PORT', 'BASE_URL'],
-  'Auth': ['SESSION_SECRET', 'JWT_SECRET'],
-  'Stripe': ['STRIPE_SECRET_KEY', 'STRIPE_PUBLISHABLE_KEY', 'STRIPE_WEBHOOK_SECRET', 'METER_PRICE_ID'],
-  'CDP/x402': ['CDP_API_KEY_ID', 'CDP_API_KEY_SECRET', 'X402_BUYER_ADDRESS', 'X402_SELLER_PAYTO'],
-  'Database': ['POSTGRES_URL'],
-  'Policy': ['POLICY_DAILY_BUDGET_CENTS', 'POLICY_SESSION_CAP_CENTS', 'POLICY_PER_CALL_MAX_CENTS']
-};
+// Only what the server actually reads. Values are never printed.
+const required = ['POSTGRES_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'ANTHROPIC_API_KEY', 'RESEARCH_CONTACT_EMAIL'];
+if (process.env.X402_PAYMENT_MODE === 'cdp') required.push('CDP_API_KEY_ID', 'CDP_API_KEY_SECRET');
 
-const optionalVars = ['REDIS_URL', 'OBJECT_STORE_BUCKET', 'ANTHROPIC_API_KEY'];
-
-console.log('🔍 LitPay Environment Verification\n');
-console.log('='.repeat(50));
-
-let allGood = true;
-let warnings = [];
-
-// Check required variables
-for (const [category, vars] of Object.entries(requiredVars)) {
-  console.log(`\n${category}:`);
-  for (const varName of vars) {
-    const value = process.env[varName];
-    const isSet = value && !value.includes('<YOUR_');
-    
-    if (isSet) {
-      // Mask sensitive values
-      let display = value;
-      if (varName.includes('SECRET') || varName.includes('KEY') || varName.includes('PRIVATE')) {
-        display = value.substring(0, 15) + '...';
-      } else if (varName.includes('URL') && value.includes(':')) {
-        display = value.replace(/:[^:@]*@/, ':***@');
-      }
-      console.log(`  ✅ ${varName}: ${display}`);
-    } else {
-      console.log(`  ❌ ${varName}: NOT SET or placeholder`);
-      allGood = false;
-    }
-  }
-}
-
-// Check optional variables
-console.log(`\nOptional:`);
-for (const varName of optionalVars) {
-  const value = process.env[varName];
-  const isSet = value && !value.includes('<YOUR_');
-  if (isSet) {
-    let display = value;
-    if (varName.includes('KEY')) {
-      display = value.substring(0, 15) + '...';
-    }
-    console.log(`  ✅ ${varName}: ${display}`);
-  } else {
-    console.log(`  ⚠️  ${varName}: NOT SET (optional)`);
-    warnings.push(varName);
-  }
-}
-
-console.log('\n' + '='.repeat(50));
-
-if (allGood) {
-  console.log('\n✅ All required environment variables are properly configured!');
-  if (warnings.length > 0) {
-    console.log(`\n⚠️  Optional variables not set: ${warnings.join(', ')}`);
-    console.log('   These may be needed for full functionality.');
-  }
-} else {
-  console.log('\n❌ Some required environment variables are missing or not configured.');
-  console.log('   Please update your .env file with the correct values.');
+const missing = required.filter((name) => !process.env[name] || process.env[name].includes('<YOUR_'));
+for (const name of required) console.log(`${missing.includes(name) ? '❌' : '✅'} ${name}`);
+if (missing.length) {
+  console.log('\nSet the missing values in .env. See .env.example.');
   process.exit(1);
 }
 

@@ -143,6 +143,16 @@ function validateEnvExample(filePath) {
     }
   }
   
+  // Every variable the backend reads must be documented
+  const sources = [__dirname, path.join(__dirname, 'lib'), path.join(__dirname, 'scripts')]
+    .flatMap(dir => fs.readdirSync(dir).filter(f => f.endsWith('.js')).map(f => path.join(dir, f)));
+  const NOT_USER_SETTINGS = new Set(['CROSSREF_API_URL', 'OPENALEX_API_URL', 'UNPAYWALL_API_URL']); // test hooks
+  for (const file of sources) {
+    for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/process\.env\.([A-Z0-9_]+)/g)) {
+      if (!foundVars.has(name) && !NOT_USER_SETTINGS.has(name)) undocumentedVars.push({ varName: name, lineNum: 0 });
+    }
+  }
+
   // Check for missing required variables
   const missingVars = REQUIRED_VARS.filter(v => !foundVars.has(v));
   
@@ -164,12 +174,12 @@ function validateEnvExample(filePath) {
   
   // Report undocumented variables
   if (undocumentedVars.length > 0) {
-    console.log('⚠️  Undocumented variables (no comment within 5 lines):');
+    console.log('❌ Undocumented variables (no comment within 5 lines, or read by the code but not listed):');
     undocumentedVars.forEach(({ varName, lineNum }) => {
-      console.log(`   - ${varName} (line ${lineNum})`);
+      console.log(`   - ${varName} ${lineNum ? `(line ${lineNum})` : '(not in .env.example)'}`);
     });
     console.log('');
-    // This is a warning, not an error for now
+    exitCode = 1;
   }
   
   // Report suspicious values

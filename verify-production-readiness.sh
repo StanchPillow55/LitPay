@@ -55,7 +55,7 @@ for file in "${BACKEND_FILES[@]}"; do
 done
 
 # Check if tests exist
-TEST_FILES=("test-policy.js" "test-x402.js" "test-concurrency.js")
+TEST_FILES=("test/policy.test.js" "test/api.test.js" "test/lib.test.js")
 for file in "${TEST_FILES[@]}"; do
     if [ -f "$file" ]; then
         check_pass "Test file: $file"
@@ -72,7 +72,7 @@ else
 fi
 
 # Check if secrets are in .gitignore
-if grep -q ".env.production" .gitignore; then
+if git check-ignore -q .env.production; then
     check_pass ".env.production in .gitignore"
 else
     check_fail ".env.production not in .gitignore (security risk!)"
@@ -137,7 +137,7 @@ echo ""
 echo "## Documentation Checks"
 echo ""
 
-DOC_FILES=("README.md" "QUICKSTART.md" "PRODUCTION_DEPLOYMENT.md" "FRONTEND_SUMMARY.md")
+DOC_FILES=("README.md" "STATUS.md" "METRICS.md" "DEMO.md")
 for file in "${DOC_FILES[@]}"; do
     if [ -f "$file" ]; then
         check_pass "Documentation: $file"
@@ -184,7 +184,7 @@ else
 fi
 
 # Check if .env files are ignored
-if grep -q "^\.env" .gitignore; then
+if git check-ignore -q .env; then
     check_pass ".env files in .gitignore"
 else
     check_fail ".env files not in .gitignore (security risk!)"
@@ -204,11 +204,11 @@ echo ""
 
 if [ $ERRORS -eq 0 ] && [ $WARNINGS -eq 0 ]; then
     echo -e "${GREEN}✅ All checks passed!${NC}"
-    echo "Your project is ready for production deployment."
+    echo "These are file and config checks only. See the limits in README.md before deploying."
     exit 0
 elif [ $ERRORS -eq 0 ]; then
     echo -e "${YELLOW}⚠️  $WARNINGS warnings found${NC}"
-    echo "Your project is mostly ready, but review the warnings above."
+    echo "Review the warnings above, and the limits in README.md."
     exit 0
 else
     echo -e "${RED}❌ $ERRORS errors and $WARNINGS warnings found${NC}"
