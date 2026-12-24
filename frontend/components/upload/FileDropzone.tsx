@@ -24,6 +24,13 @@ export function FileDropzone({ onFileSelect, disabled = false }: FileDropzonePro
     }
   }, []);
 
+  const handleFile = useCallback((file: File) => {
+    const validation = validateUploadFile(file);
+    setErrors(validation.errors);
+    setSelectedFile(validation.valid ? file : null);
+    if (validation.valid) onFileSelect(file);
+  }, [onFileSelect]);
+
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
@@ -37,7 +44,7 @@ export function FileDropzone({ onFileSelect, disabled = false }: FileDropzonePro
         handleFile(files[0]);
       }
     },
-    [disabled]
+    [disabled, handleFile]
   );
 
   const handleChange = useCallback(
@@ -50,21 +57,8 @@ export function FileDropzone({ onFileSelect, disabled = false }: FileDropzonePro
         handleFile(files[0]);
       }
     },
-    [disabled]
+    [disabled, handleFile]
   );
-
-  const handleFile = (file: File) => {
-    const validation = validateUploadFile(file);
-    
-    if (validation.valid) {
-      setErrors([]);
-      setSelectedFile(file);
-      onFileSelect(file);
-    } else {
-      setErrors(validation.errors);
-      setSelectedFile(null);
-    }
-  };
 
   return (
     <div className="w-full">

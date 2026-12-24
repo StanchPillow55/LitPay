@@ -29,7 +29,7 @@ Next.js application for LitPay - AI Research Assistant with Budget Management.
 
 ```bash
 # Install dependencies
-npm install
+npm ci
 
 # Copy environment variables
 cp .env.local.example .env.local
@@ -44,7 +44,7 @@ cp .env.local.example .env.local
 # Run development server
 npm run dev
 
-# Open http://localhost:3001 in your browser
+# Open http://localhost:3002 in your browser
 ```
 
 ### Build
@@ -64,6 +64,7 @@ frontend/
 ├── app/
 │   ├── layout.tsx              # Root layout with navigation
 │   ├── page.tsx                # Home page (upload + sessions)
+│   ├── dashboard/page.tsx      # Costs (needs the admin token)
 │   ├── session/
 │   │   └── [id]/
 │   │       ├── page.tsx        # Session detail with live progress
@@ -101,6 +102,7 @@ The frontend communicates with the LitPay backend API:
 - `GET /api/session/:id` - Get session details
 - `POST /api/upload` - Upload research file
 - `GET /api/session/:id/ledger` - Get spending history
+- `GET /api/session/:id/events` - Live progress
 - `GET /api/session/:id/export` - Export report
 
 ## File Validation
@@ -109,12 +111,11 @@ Upload validation (METRICS.md 2.1):
 - File types: PDF or Markdown (.pdf, .md)
 - Max size: 20MB (20,971,520 bytes)
 - Max filename: 255 characters
-- 0% error rate on valid files
 
 ## Performance
 
 - **Time to first results**: ≤8s (upload → candidate list)
-- **Live updates**: ≥1 Hz during operations (polling every 2s)
+- **Live updates**: every 0.5 s over server-sent events
 - **Export render**: ≤2s per format
 
 ## Environment Variables
@@ -122,34 +123,18 @@ Upload validation (METRICS.md 2.1):
 ```bash
 # Required
 NEXT_PUBLIC_API_URL=http://localhost:3000
-
-# Optional
-NEXT_PUBLIC_WS_URL=ws://localhost:3000
-NEXT_PUBLIC_ENABLE_SETTINGS=false
-NEXT_PUBLIC_ENABLE_ANALYTICS=false
 ```
 
 ## Testing
 
-The frontend implements client-side validation with comprehensive error handling:
+```bash
+npm run lint
+npm run typecheck
+npm run build
+```
 
-1. **File validation**: Type, size, and filename checks
-2. **API error handling**: Network failures, validation errors
-3. **Loading states**: Visual feedback during async operations
-
-## Success Criteria
-
-✅ **METRICS.md 2.1 (Pages & UX):**
-- 3 pages implemented (/, /session/:id, /session/:id/report)
-- PDF/MD upload up to 20MB with client-side validation
-- Live progress tracking with visual indicators
-- Budget display with remaining balance
-
-✅ **METRICS.md 2.2 (Usability):**
-- Export actions available (PDF/MD/HTML)
-- 100% of paid items show tx hash and cost
-- Responsive design (mobile-first with Tailwind)
+There are no automated browser tests. `../METRICS.md` lists what was checked.
 
 ## License
 
-Part of the LitPay MVP project.
+MIT, see `../LICENSE`.

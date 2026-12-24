@@ -29,7 +29,7 @@ export default function ReportPage({ params }: PageProps) {
 
         // Fetch artifacts to get the generated report
         const artifactsResponse = await api.getArtifacts(id);
-        const reportArtifact = artifactsResponse.find((a: any) => a.type === 'report');
+        const reportArtifact = artifactsResponse.find((a) => a.type === 'report');
 
         if (reportArtifact && reportArtifact.metadata?.report?.markdown) {
           // Use the Claude-generated markdown from artifacts
@@ -62,7 +62,7 @@ export default function ReportPage({ params }: PageProps) {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (err: any) {
-      alert('Export failed: ' + (err.response?.data?.error || err.message));
+      setError('Export failed: ' + err.message);
     } finally {
       setExporting(false);
     }
@@ -132,7 +132,7 @@ export default function ReportPage({ params }: PageProps) {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Report Content */}
         <div className="lg:col-span-2">
-          <div className="bg-white rounded-lg shadow-sm p-8 prose prose-slate max-w-none [&_*]:text-gray-900 [&_h1]:text-gray-900 [&_h2]:text-gray-900 [&_h3]:text-gray-900 [&_p]:text-gray-900 [&_li]:text-gray-900 [&_strong]:text-gray-900">
+          <div className="bg-white rounded-lg shadow-sm p-8 break-words [&_h1]:text-2xl [&_h1]:font-bold [&_h2]:mt-6 [&_h2]:mb-2 [&_h2]:text-xl [&_h2]:font-semibold [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_*]:text-gray-900 [&_h1]:text-gray-900 [&_h2]:text-gray-900 [&_h3]:text-gray-900 [&_p]:text-gray-900 [&_li]:text-gray-900 [&_strong]:text-gray-900">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>
               {markdown}
             </ReactMarkdown>
@@ -184,9 +184,19 @@ export default function ReportPage({ params }: PageProps) {
                         </div>
                       )}
                       <div className="pt-2 border-t border-gray-200">
-                        <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
-                          ✓ Confirmed
-                        </span>
+                        {entry.metadata.simulated ? (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-900">
+                            Simulated payment
+                          </span>
+                        ) : entry.metadata.delivered === false ? (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">
+                            Paid, not delivered
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
+                            ✓ Paid
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

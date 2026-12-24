@@ -6,16 +6,14 @@ export interface ValidationResult {
 export function validateUploadFile(file: File): ValidationResult {
   const errors: string[] = [];
 
-  // Check file type
-  const allowedTypes = ['application/pdf', 'text/markdown', 'text/plain'];
+  // The extension decides: browsers often report no type for .md, and the server checks it too
   const allowedExtensions = ['.pdf', '.md'];
 
-  const hasValidType = allowedTypes.includes(file.type);
   const hasValidExt = allowedExtensions.some((ext) =>
     file.name.toLowerCase().endsWith(ext)
   );
 
-  if (!hasValidType && !hasValidExt) {
+  if (!hasValidExt) {
     errors.push('File must be PDF or Markdown (.pdf or .md)');
   }
 
