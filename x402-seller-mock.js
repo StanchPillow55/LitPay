@@ -42,6 +42,12 @@ const PRICE_CENTS = 1; // $0.01
 // Mock payment tracking (in-memory for demo)
 const processedPayments = new Set();
 
+// Discovery returns real DOIs the mock knows nothing about. Answer with an
+// obvious placeholder instead of made-up claims.
+const enrichmentFor = (doi) => mockEnrichmentData[doi] || {
+  doi, title: `Mock enrichment for ${doi}`, abstract: null, claims: [], mock: true
+};
+
 app.get('/enrich/claims', (req, res) => {
   const { doi } = req.query;
   const paymentHeader = req.headers['x-payment'];
@@ -58,9 +64,10 @@ app.get('/enrich/claims', (req, res) => {
     });
   }
 
-  // Check if payment is provided
-  if (!paymentHeader) {
-    console.log('💳 No payment - returning 402');
+  // Missing payment, or an offer below the price, both get the price again
+  const offered = Number(req.headers['x-payment-amount'] ?? PRICE_CENTS / 100);
+  if (!paymentHeader || !(offered >= PRICE_CENTS / 100)) {
+    console.log('💳 No sufficient payment - returning 402');
     
     // Return 402 Payment Required with payment details
     return res.status(402).json({
@@ -68,7 +75,8 @@ app.get('/enrich/claims', (req, res) => {
       price: PRICE_CENTS / 100, // Convert to dollars for response
       priceCents: PRICE_CENTS,
       payTo: process.env.X402_SELLER_PAYTO || '0x9a040A890cdDaaB361e3515368a9f532a12fF8f4',
-      assetId: 'eth',
+      currency: 'USD',
+      assetId: 'usdc',
       network: process.env.CDP_NETWORK || 'base-sepolia',
       message: 'Please include X-PAYMENT header with transaction hash'
     });
@@ -95,34 +103,19 @@ app.get('/enrich/claims', (req, res) => {
   // Mark payment as processed
   processedPayments.add(paymentHeader);
 
-  // Get enrichment data
-  const enrichmentData = mockEnrichmentData[doi];
-
-  if (!enrichmentData) {
-    console.log(`❌ DOI not found: ${doi}`);
-    return res.status(404).json({
-      error: 'DOI not found',
-      message: `No enrichment data available for ${doi}`,
-      suggestion: `Try one of: ${Object.keys(mockEnrichmentData).join(', ')}`
-    });
-  }
-
   console.log(`✅ Payment accepted - returning enriched data`);
   console.log(`   TX Hash: ${paymentHeader}`);
 
   // Return enriched data with payment receipt
-  res.status(200).json({
-    success: true,
-    doi,
-    ...enrichmentData,
-    payment: {
-      txHash: paymentHeader,
-      amount: PRICE_CENTS / 100,
-      amountCents: PRICE_CENTS,
-      network: process.env.CDP_NETWORK || 'base-sepolia',
-      timestamp: new Date().toISOString()
-    }
-  });
+  const payment = {
+    txHash: paymentHeader,
+    amount: PRICE_CENTS / 100,
+    amountCents: PRICE_CENTS,
+    network: process.env.CDP_NETWORK || 'base-sepolia',
+    timestamp: new Date().toISOString()
+  };
+  res.set('X-PAYMENT-RESPONSE', Buffer.from(JSON.stringify(payment)).toString('base64'));
+  res.status(200).json({ success: true, ...enrichmentFor(doi), payment });
 });
 
 // Health check
@@ -144,10 +137,14 @@ app.get('/stats', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`\n🏪 x402 Seller Mock running on http://localhost:${PORT}`);
-  console.log(`   Enrichment endpoint: http://localhost:${PORT}/enrich/claims`);
-  console.log(`   Price: ${PRICE_CENTS}¢ ($${(PRICE_CENTS / 100).toFixed(2)}) per request`);
-  console.log(`   Available DOIs: ${Object.keys(mockEnrichmentData).join(', ')}`);
-  console.log(`   Payment address: ${process.env.X402_SELLER_PAYTO || '0x9a040...'}\n`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`\n🏪 x402 Seller Mock running on http://localhost:${PORT}`);
+    console.log(`   Enrichment endpoint: http://localhost:${PORT}/enrich/claims`);
+    console.log(`   Price: ${PRICE_CENTS}¢ ($${(PRICE_CENTS / 100).toFixed(2)}) per request`);
+    console.log(`   Available DOIs: ${Object.keys(mockEnrichmentData).join(', ')}`);
+    console.log(`   Payment address: ${process.env.X402_SELLER_PAYTO || '0x9a040...'}\n`);
+  });
+}
+
+module.exports = { app, PRICE_CENTS };
