@@ -1,5 +1,7 @@
 # 🔐 x402/CDP Protocol - LitPay
 
+> This is LitPay's own simple form of x402. By default step 3 is simulated. The CDP path has never been run, and the mock seller does not check the chain.
+
 ---
 
 ## What is x402?
@@ -12,7 +14,6 @@
 4. Client retries request with payment proof (transaction hash)
 5. Server verifies payment and returns content
 
-**Evidence:** `x402-buyer.js:56-63`, `x402-seller-mock.js:62-74`
 
 ---
 
@@ -25,7 +26,6 @@
 - Query wallet balances
 
 **SDK:** `@coinbase/coinbase-sdk` (version ^0.25.0)
-**Evidence:** `package.json:17`, `x402-buyer.js:2`
 
 ### Configuration
 
@@ -36,7 +36,6 @@
 | `CDP_NETWORK` | Blockchain network | No (default: `base-sepolia`) |
 | `X402_BUYER_WALLET_ID` | Existing wallet to import | No |
 
-**Evidence:** `x402-buyer.js:15-17`, `x402-buyer.js:36`
 
 ### Network
 
@@ -47,7 +46,6 @@
 
 **Production would require:** Base Mainnet or Ethereum Mainnet
 
-**Evidence:** `x402-seller-mock.js:72`, `x402-buyer.js:163`
 
 ---
 
@@ -66,7 +64,7 @@ Buyer (LitPay)                         Seller (Content Provider)
      │     price: 0.01,                       │
      │     priceCents: 1,                     │
      │     payTo: "0x9a04...",                │
-     │     assetId: "eth",                    │
+     │     assetId: "usdc",                    │
      │     network: "base-sepolia"            │
      │   }                                    │
      │                                        │
@@ -77,12 +75,12 @@ Buyer (LitPay)                         Seller (Content Provider)
      │     x-client-id: litpay-buyer          │
      │     X-PAYMENT: 0xabc123...             │
      │     X-PAYMENT-NETWORK: base-sepolia    │
+     │     X-PAYMENT-AMOUNT: 1                │
      │                                        │
      │◀─────────── 200 OK ────────────────────┤
      │   Body: {enriched content...}          │
 ```
 
-**Evidence:** `x402-buyer.js:76-165`, `x402-seller-mock.js:45-126`
 
 ---
 
@@ -95,22 +93,22 @@ Buyer (LitPay)                         Seller (Content Provider)
 | `x-client-id` | Yes | String | Identifies buyer application |
 | `X-PAYMENT` | After 402 | `0x[64 hex chars]` | Transaction hash |
 | `X-PAYMENT-NETWORK` | After 402 | String | Network identifier (e.g., `base-sepolia`) |
+| `X-PAYMENT-AMOUNT` | After 402 | Integer | Cents paid; less than the price is refused |
 
 ### 402 Response Body
 
 ```typescript
 interface PaymentRequired {
   error: "Payment Required";
-  price: number;           // Amount in token units (e.g., 0.01 ETH)
+  price: number;           // Amount in USDC (e.g., 0.01)
   priceCents: number;      // Amount in cents (e.g., 1)
   payTo: string;           // Recipient address (0x...)
-  assetId: string;         // Token identifier (e.g., "eth")
+  assetId: string;         // Token identifier ("usdc")
   network: string;         // Blockchain network
   message: string;         // Human-readable instruction
 }
 ```
 
-**Evidence:** `x402-seller-mock.js:66-74`
 
 ---
 
@@ -134,7 +132,6 @@ interface PaymentRequired {
 }
 ```
 
-**Evidence:** `policy.js:173-180`, `test-x402.js:92-98`
 
 ---
 
@@ -147,11 +144,7 @@ interface PaymentRequired {
 3. Additional headers: `X-PAYMENT` (tx hash), `X-PAYMENT-NETWORK`
 4. **NOT** a different endpoint
 
-**Retry failure handling:**
-- If payment accepted but content request fails (non-200): Error logged, payment already committed
-- If seller returns 409 (duplicate payment): Payment was already used, treat as error
-
-**Evidence:** `x402-buyer.js:156-169`, `x402-seller-mock.js:86-93`
+**If the retry fails:** the money is already sent, so it is committed to the ledger with `delivered: false`.
 
 ---
 
@@ -161,11 +154,9 @@ interface PaymentRequired {
 |-------------|---------|--------------|
 | 402 | Payment required | Execute payment, retry with receipt |
 | 400 | Invalid payment format | Abort, log error |
-| 404 | DOI not found | Abort, report to user |
 | 409 | Payment already used | Abort, double-spend detected |
-| 500 | Seller error | Release reservation, abort |
+| 500 | Seller error | Before payment: release the reservation. After payment: count it as spent |
 
-**Evidence:** `x402-seller-mock.js:55-108`, `x402-buyer.js:212-232`
 
 ---
 
@@ -191,7 +182,6 @@ reservationId = policyResult.reservationId;
 **On success:** `commitReservation(reservationId, sessionId, {txHash, doi, ...})`
 **On failure:** `releaseReservation(reservationId, sessionId, {error})`
 
-**Evidence:** `x402-buyer.js:113-132`, `x402-buyer.js:171-180`, `x402-buyer.js:216-225`
 
 ---
 
@@ -206,25 +196,10 @@ reservationId = policyResult.reservationId;
 
 **Wallet file format:** `buyer-wallet-<walletId>.json`
 
-**Evidence:** `x402-buyer.js:11-54`
 
 ### Payment Execution
 
-```javascript
-const transfer = await defaultAddress.invokeContract({
-  contractAddress: paymentDetails.payTo,
-  method: 'transfer',
-  args: {
-    amount: paymentDetails.price,
-    assetId: paymentDetails.assetId || 'eth'
-  }
-});
-
-await transfer.wait();  // Wait for confirmation
-const txHash = transfer.getTransactionHash();
-```
-
-**Evidence:** `x402-buyer.js:140-153`
+See `payers` in `x402-buyer.js`. `mock` makes a random hash. `cdp` calls `createTransfer` for USDC and waits for it. It refuses any network that is not a testnet unless `X402_ALLOW_MAINNET=true`.
 
 ---
 
@@ -239,10 +214,9 @@ const txHash = transfer.getTransactionHash();
 - `GET /health` — Health check
 - `GET /stats` — Payment statistics
 
-**Mock DOIs available:**
+**DOIs with sample content (any other gets a placeholder marked `mock: true`):**
 - `10.1234/test`
 - `10.5678/demo`
 
 **Payment validation:** Checks format (`0x` prefix, length > 10), tracks used payments in-memory Set
 
-**Evidence:** `x402-seller-mock.js:1-153`

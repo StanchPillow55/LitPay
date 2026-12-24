@@ -2,6 +2,8 @@
 
 ---
 
+> LitPay has no sign-in and is not ready for production. See STATUS.md.
+
 ## Running in Production-Like Mode
 
 ### Prerequisites
@@ -14,11 +16,11 @@
 
 # Required environment variables
 POSTGRES_URL=postgresql://user:pass@localhost:5432/litpay
-STRIPE_SECRET_KEY=sk_live_...
+STRIPE_SECRET_KEY=sk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...
 CDP_API_KEY_ID=...
 CDP_API_KEY_SECRET=...
-CDP_NETWORK=base-mainnet  # For production
+CDP_NETWORK=base-sepolia
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
@@ -28,13 +30,12 @@ ANTHROPIC_API_KEY=sk-ant-...
 npm start  # Port 3000
 
 # Terminal 2: Frontend
-cd frontend && npm start  # Port 3001
+cd frontend && npm start  # Port 3002
 
 # Terminal 3: Stripe webhooks (dev/staging)
 stripe listen --forward-to localhost:3000/webhooks/stripe
 ```
 
-**Evidence:** `QUICKSTART.md:76-93`, `server.js:624-631`
 
 ---
 
@@ -51,7 +52,6 @@ curl http://localhost:3000/health
 # Returns: {"status":"healthy","timestamp":"...","database":"connected","version":"1.0.0","environment":"production"}
 ```
 
-**Evidence:** `server.js:132-156`
 
 ### x402 Seller Health (if using mock)
 ```bash
@@ -59,7 +59,6 @@ curl http://localhost:3001/health
 # Returns: {"status":"ok","service":"x402-seller-mock","price":"1¢","availableDOIs":[...]}
 ```
 
-**Evidence:** `x402-seller-mock.js:128-136`
 
 ---
 
@@ -78,7 +77,6 @@ LitPay uses emoji-prefixed console logging:
 | 💳 | Payment | `💳 Received 402 Payment Required` |
 | 🧹 | Cleanup | `🧹 Cleaned up 5 expired reservations` |
 
-**Evidence:** `server.js:53-66`, `policy.js:60-61`
 
 ### Lock Contention Monitoring
 
@@ -93,7 +91,6 @@ Lock wait times are logged when > 100ms:
 - Lock wait time trends
 - Correlation with request volume
 
-**Evidence:** `policy.js:58-61`
 
 ### Slow Query Logging
 
@@ -103,7 +100,6 @@ Queries taking > 1000ms are logged:
 ⚠️  Slow query (1234ms): SELECT COALESCE(SUM(amount_...
 ```
 
-**Evidence:** `db.js:22-24`
 
 ---
 
@@ -124,7 +120,6 @@ psql $POSTGRES_URL -c "SELECT 1"
 # (no built-in endpoint, check logs for "Unexpected database error")
 ```
 
-**Evidence:** `db.js:12-14`, `server.js:139-155`
 
 ### 2. Stripe Webhook Signature Failure
 
@@ -141,7 +136,6 @@ stripe listen --print-secret
 STRIPE_WEBHOOK_SECRET=whsec_...
 ```
 
-**Evidence:** `server.js:43-55`
 
 ### 3. Budget Policy Rejection
 
@@ -162,7 +156,6 @@ curl -X POST http://localhost:3000/api/policy/can-spend \
   -d '{"amountCents":1,"sessionId":"<uuid>","provider":"x402"}'
 ```
 
-**Evidence:** `policy.js:63-173`
 
 ### 4. Reservation Leak (Orphaned Reservations)
 
@@ -171,10 +164,9 @@ curl -X POST http://localhost:3000/api/policy/can-spend \
 - `policy_reservations` table has old uncommitted entries
 
 **Mitigation:**
-- Automatic: Background job runs every 5 minutes (`server.js:616-622`)
+- Automatic: Background job runs every 5 minutes
 - Manual: `SELECT cleanup_expired_reservations();` in PostgreSQL
 
-**Evidence:** `server.js:616-622`, `schema.sql:124-136`
 
 ### 5. CDP Wallet Issues
 
@@ -191,7 +183,6 @@ node -e "require('./x402-buyer').getWalletInfo().then(console.log)"
 # Visit: https://www.coinbase.com/faucets/base-sepolia-faucet
 ```
 
-**Evidence:** `x402-buyer.js:292-304`
 
 ---
 
@@ -200,7 +191,7 @@ node -e "require('./x402-buyer').getWalletInfo().then(console.log)"
 ### Reservation Cleanup
 
 **Frequency:** Every 5 minutes
-**Location:** `server.js:616-622`
+**Location:** `server.js`
 **Action:** Deletes uncommitted reservations where `expires_at < now()`
 
 ```javascript
@@ -255,10 +246,10 @@ ORDER BY created_at DESC;
 
 | Resource | Limit | Evidence |
 |----------|-------|----------|
-| DB connections | 20 | `db.js:8` |
+| DB connections | 20 | `db.js` |
 | Policy lock | Global (1 row) | `migrations/003_policy_lock.sql:3-4` |
-| Reservation TTL | 15 min | `policy.js:10` |
-| Cleanup interval | 5 min | `server.js:622` |
+| Reservation TTL | 15 min | `policy.js` |
+| Cleanup interval | 5 min | `server.js` |
 
 ### Bottlenecks
 
@@ -272,10 +263,9 @@ ORDER BY created_at DESC;
 
 | Event | Handler Action | Evidence |
 |-------|---------------|----------|
-| `invoice.paid` | Upsert invoice record | `server.js:69-81` |
-| `charge.succeeded` | Create ledger entry if `metadata.sessionId` present | `server.js:83-102` |
-| `payment_link.created` | Log only | `server.js:104-109` |
+| `invoice.paid` | Upsert invoice record | `server.js` |
+| `charge.succeeded` | Create ledger entry if `metadata.sessionId` present | `server.js` |
+| `payment_link.created` | Log only | `server.js` |
 
 **Other events:** Logged but not processed (`ℹ️ Unhandled event type`)
 
-**Evidence:** `server.js:68-114`

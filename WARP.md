@@ -37,7 +37,8 @@
 - **Architecture:** `specs/litpay_system_design_nolocus.png`
 - **Specifications:** All files in `/specs/` directory
 - **Environment Schema:** `specs/env.schema.md`
-- **Implementation Plan:** `IMPLEMENTATION_PLAN.md`
+- **What exists now:** `README.md`
+- **Original plan:** `IMPLEMENTATION_PLAN.md`
 - **Success Metrics:** `METRICS.md` (this file defines all pass/fail criteria)
 
 ---

@@ -1,5 +1,7 @@
 # LitPay Implementation Plan (MVP)
 
+> The original plan from November 2025, kept for reference. README.md describes what exists.
+
 **Version:** 1.0  
 **Date:** 2025-11-15  
 **Scope:** Weeks 1-2 MVP

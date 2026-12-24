@@ -14,6 +14,15 @@ This pack defines a Locus‑free variant of LitPay. A lightweight **Local Policy
 ## Diagram
 See `litpay_system_design_nolocus.png` for topology, sequence, persistence, and guardrails.
 
+## Where the code differs
+These files are the design. The code differs in these ways:
+- Files are stored in a local folder, not S3. There is no virus scan.
+- There are no embeddings, Redis or vector store.
+- Progress uses server-sent events (`GET /api/session/:id/events`), not a WebSocket.
+- Uploads go to `POST /api/upload` on the backend.
+- There is no settings page, user sign-in, backup job or circuit breaker.
+- `../.env.example` is the current list of variables, not `env.schema.md`.
+
 ## Contents
 - `contracts.md` — API contracts (agent <-> buyer, buyer <-> seller, Stripe webhooks)
 - `routes.md` — HTTP routes (frontend, backend, webhooks)
