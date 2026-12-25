@@ -5,6 +5,7 @@ export interface Session {
   updatedAt: string;
   status: 'active' | 'completed' | 'failed';
   totalCostCents: number;
+  budget?: { session: { limit: number; spent: number; remaining: number } };
 }
 
 export interface Article {
@@ -13,9 +14,8 @@ export interface Article {
   authors: string[];
   year: number;
   score: number;
-  estimatedCostCents: number;
-  source: 'crossref' | 'openalex' | 'unpaywall';
-  isOpenAccess: boolean;
+  source: 'crossref' | 'openalex';
+  is_oa: boolean;
   citations: number;
 }
 
@@ -29,7 +29,9 @@ export interface LedgerEntry {
     doi?: string;
     txHash?: string;
     blockNumber?: number;
-    timestamp: string;
+    simulated?: boolean;
+    delivered?: boolean;
+    timestamp?: string;
   };
   createdAt: string;
 }
@@ -38,21 +40,14 @@ export interface Report {
   id: string;
   markdown: string;
   citations: Citation[];
-  decisionLog: DecisionLogEntry[];
+  decisionLog: string[];
 }
 
 export interface Citation {
   doi: string;
   title: string;
-  authors: string[];
   cost: number;
   txHash: string;
-}
-
-export interface DecisionLogEntry {
-  timestamp: string;
-  action: string;
-  reason: string;
 }
 
 export interface PolicyDecision {
@@ -74,7 +69,7 @@ export interface Artifact {
   id: string;
   sessionId: string;
   type: 'upload' | 'report' | 'receipt';
-  s3Key: string;
+  s3Key: string | null;
   metadata: Record<string, any>;
   createdAt: string;
 }
@@ -94,8 +89,16 @@ export interface ProgressEvent {
 
 export interface EnrichResult {
   doi: string;
-  data: any;
+  success: boolean;
+  error?: string;
+  data?: any;
   cost: number;
   txHash?: string;
   provider: 'x402' | 'stripe';
+}
+
+export interface CostDashboard {
+  refreshedAt: string;
+  byProvider: { provider: string; spendCount: number; totalCents: number }[];
+  bySession: { sessionId: string; spendCount: number; totalCents: number }[];
 }

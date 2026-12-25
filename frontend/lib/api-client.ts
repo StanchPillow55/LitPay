@@ -8,6 +8,7 @@ import type {
   BudgetInfo,
   Artifact,
   EnrichResult,
+  CostDashboard,
 } from '@/types/api';
 
 class LitPayAPI {
@@ -33,9 +34,9 @@ class LitPayAPI {
     return data;
   }
 
-  async getSessions(): Promise<Session[]> {
-    const { data } = await this.client.get<Session[]>('/api/sessions');
-    return data;
+  /** Server-sent events: `session` snapshots and `progress` events */
+  eventsUrl(sessionId: string): string {
+    return `${this.client.defaults.baseURL}/api/session/${sessionId}/events`;
   }
 
   // Research workflow
@@ -102,6 +103,14 @@ class LitPayAPI {
       headers: {
         'Content-Type': 'multipart/form-data',
       },
+    });
+    return data;
+  }
+
+  // Admin
+  async getCosts(token: string): Promise<CostDashboard> {
+    const { data } = await this.client.get<CostDashboard>('/api/admin/costs', {
+      headers: { Authorization: `Bearer ${token}` },
     });
     return data;
   }

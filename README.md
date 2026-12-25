@@ -1,439 +1,108 @@
 # LitPay
 
-**AI Research Assistant with Autonomous Budget Management**
+A research assistant with a spending limit. Give it a topic, and it finds papers, buys access to them over HTTP 402 (x402), and writes a cited report. Every purchase passes a budget check first and is recorded in a ledger.
 
-LitPay enables AI agents to autonomously purchase gated academic content through x402/CDP micropayments while maintaining strict budget controls via a local policy engine.
+**This is a working prototype, not a production service.** Payments are simulated by default, and nothing has been paid on a blockchain yet. [METRICS.md](METRICS.md) lists each target and its evidence: of 58, 31 pass, 21 pass against local stand-ins for outside services, and 6 are not verified.
 
----
+![System design](specs/litpay_system_design_nolocus.png)
 
-## 🎯 Overview
+The picture is the original design. [specs/README.md](specs/README.md) lists where the code differs.
 
-LitPay combines:
-- **x402/CDP micropayments** for enriched research data
-- **Stripe** for user billing and metering
-- **Local Policy Engine** for budget enforcement (no external dependencies)
-- **Discovery APIs** (Crossref, OpenAlex, Unpaywall)
-- **Structured synthesis** (Claude-ready)
+## Run it
 
-**MVP Status:** Backend complete (96%), 28/56 metrics validated
-
----
-
-## 📋 Features
-
-### Core Capabilities
-- ✅ **Multi-source discovery**: Crossref + OpenAlex + Unpaywall
-- ✅ **Utility scoring**: Weighted algorithm (relevance, citations, OA, recency)
-- ✅ **x402 payment flow**: 402 → pay → retry with CDP wallet
-- ✅ **Budget enforcement**: Daily, per-session, per-call, and provider limits
-- ✅ **Stripe integration**: Webhooks with idempotency
-- ✅ **Audit trail**: Complete spend ledger (7-year retention)
-
-### Policy Engine Rules
-- Daily budget: $50 (5000¢)
-- Per-session cap: $15 (1500¢)
-- Per-call maximum: $5 (500¢)
-- x402 daily ceiling: $30 (3000¢)
-- Reservation TTL: 15 minutes
-
----
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Node.js 18+
-- PostgreSQL 14+
-- Stripe CLI (for webhook testing)
-- CDP account (for x402 payments)
-
-### Installation
+You need Node 22 or newer, PostgreSQL 14 or newer, and an [Anthropic API key](https://platform.claude.com/) to read uploads and write reports.
 
 ```bash
-# Clone repository
-git clone <repository-url>
-cd LitPay
-
-# Install dependencies
-npm install
-
-# Configure environment
-cp .env.example .env
-# Edit .env with your credentials
-
-# Run database migrations
+npm ci
+cp .env.example .env     # set POSTGRES_URL and ANTHROPIC_API_KEY at least
 npm run migrate
-
-# Seed demo data (optional)
-npm run seed
-
-# Start server
-npm start
+npm run seed             # optional demo data
+npm run hooks:install    # optional: scan for secrets before each commit
 ```
 
-Server runs at `http://localhost:3000`
-
----
-
-## 📡 API Endpoints
-
-### Session Management
+Then, in three terminals:
 
 ```bash
-# Create session
-POST /api/session
-Body: { "userId": "user123" }
-
-# Get session details
-GET /api/session/:id
-
-# Get artifacts
-GET /api/session/:id/artifacts
+npm run seller                                  # mock paper seller, port 3001
+npm start                                       # API, port 3000
+cd frontend && npm ci && npm run dev            # website, port 3002
 ```
 
-### Research Workflow
+Open http://localhost:3002, drop in `test-research.md`, and press Start.
+
+The mock seller has made-up content for `10.1234/test` and `10.5678/demo`. For any other DOI it returns a placeholder marked `mock: true`, so a report made with it is only a demonstration.
+
+## Test it
+
+The tests need an empty Postgres database that they can wipe. They use no credentials and call no outside service.
 
 ```bash
-# Discovery (search)
-POST /api/session/:id/search
-Body: {
-  "query": "machine learning transformers",
-  "maxResults": 20,
-  "minScore": 0.62
-}
+createdb litpay_test
+export TEST_POSTGRES_URL=postgresql://localhost/litpay_test
 
-# Enrichment (purchase)
-POST /api/session/:id/enrich
-Body: {
-  "dois": ["10.1234/xyz", "10.5678/abc"]
-}
+npm test                 # 73 tests
+npm run test:coverage    # the same, with coverage limits
+npm run test:schema      # compares POSTGRES_URL with the SQL files
+npm run test:load        # 10 purchases a second for 60 s
+npm run test:soak        # live progress held open for 10 min
 
-# Synthesis (generate report)
-POST /api/session/:id/synthesize
-Body: {
-  "query": "research query",
-  "enrichedData": [...]
-}
+cd frontend && npm run lint && npm run typecheck && npm run build
 ```
 
-### Policy
-
-```bash
-# Check budget
-POST /api/policy/can-spend
-Body: {
-  "amountCents": 100,
-  "sessionId": "uuid",
-  "provider": "x402"
-}
-```
-
----
-
-## 🧪 Testing
-
-```bash
-# Verify environment
-npm run verify
-
-# Run all tests
-npm run test:policy    # Policy engine tests
-npm run test:x402      # x402 payment flow tests
-npm run test:api       # API endpoint tests
-npm run test:e2e       # End-to-end workflow test
-
-# Manual testing
-curl http://localhost:3000/
-```
-
-### Test Results
-
-- Policy Engine: ✅ 9/9 tests passed
-- x402 Flow: ✅ 3/3 tests passed (mock payment)
-- API Endpoints: ✅ 6/6 working
-- E2E Workflow: ✅ Complete (search → enrich → synthesize)
-
----
-
-## 🏗️ Architecture
-
-```
-┌─────────────┐
-│   Frontend  │  (Next.js - planned)
-│   (Web UI)  │
-└──────┬──────┘
-       │
-┌──────▼──────────────────────────────────────┐
-│           Express API Server                │
-│  ┌────────────┐  ┌──────────────────────┐  │
-│  │  Routes    │  │  Policy Engine       │  │
-│  │  Handlers  │──│  (Budget Controls)   │  │
-│  └────────────┘  └──────────────────────┘  │
-└───┬────────┬──────────┬──────────┬─────────┘
-    │        │          │          │
-    │        │          │          │
-┌───▼──┐  ┌─▼──────┐ ┌─▼────────┐ ┌▼────────┐
-│ DB   │  │ Stripe │ │ x402/CDP │ │Discovery│
-│(Postgres)│(Webhooks)│(Payments)│ │ APIs    │
-└──────┘  └────────┘ └──────────┘ └─────────┘
-```
-
-### Key Components
-
-**Backend Modules:**
-- `server.js` - Express server with all endpoints
-- `db.js` - PostgreSQL connection & query layer
-- `policy.js` - Local policy engine
-- `x402-buyer.js` - x402 payment flow handler
-- `discovery.js` - Multi-source research discovery
-- `x402-seller-mock.js` - Mock seller for testing
-
-**Database Tables:**
-- `sessions` - Research sessions
-- `policy_reservations` - 15-min TTL pre-reservations
-- `spend_ledger` - All transactions (7-year retention)
-- `artifacts` - Uploads, reports, receipts
-- `invoices` - Stripe billing
-- `meter_events` - Usage tracking
-- `webhook_events` - Idempotency
-
----
-
-## 🔧 Configuration
-
-### Environment Variables
-
-See `.env.example` for full configuration. Key variables:
-
-```bash
-# Database
-POSTGRES_URL=postgresql://user:pass@localhost:5432/litpay
-
-# Stripe
-STRIPE_SECRET_KEY=sk_test_...
-STRIPE_WEBHOOK_SECRET=whsec_...
-
-# CDP/x402
-CDP_API_KEY_ID=...
-CDP_API_KEY_SECRET=...
-CDP_NETWORK=base-sepolia
-
-# Discovery APIs
-RESEARCH_CONTACT_EMAIL=your-email@example.com
-
-# Policy Limits (cents)
-POLICY_DAILY_BUDGET_CENTS=5000
-POLICY_SESSION_CAP_CENTS=1500
-POLICY_PER_CALL_MAX_CENTS=500
-POLICY_PROVIDER_X402_DAILY_CEILING_CENTS=3000
-```
-
----
-
-## 📊 Success Metrics
-
-**Current Progress: 28/56 metrics (50%)**
-
-### Backend Core: 25/26 (96%)
-- ✅ Database schema & migrations
-- ✅ Local policy engine
-- ✅ API routes (7/7)
-- ✅ Stripe webhooks
-- ✅ x402 buyer module
-- ✅ x402 seller mock
-- ✅ Discovery integration
-
-### Testing: 4/10 (40%)
-- ✅ Policy engine validated
-- ✅ x402 flow validated
-- ✅ API endpoints validated
-- ✅ E2E workflow validated
-
-### Documentation: 3/3 (100%)
-- ✅ .env.example
-- ✅ README
-- ✅ Seed script
-
-See `METRICS.md` for detailed validation criteria.
-
----
-
-## 📁 Project Structure
-
-```
-LitPay/
-├── server.js              # Main Express server
-├── db.js                  # Database layer
-├── policy.js              # Budget policy engine
-├── x402-buyer.js          # x402 payment flow
-├── x402-seller-mock.js    # Mock enrichment seller
-├── discovery.js           # Multi-source discovery
-├── schema.sql             # Database schema
-├── migrate.js             # Migration script
-├── seed.js                # Demo data seeder
-├── verify-env.js          # Environment validator
-├── test-*.js/sh           # Test suites
-├── .env.example           # Environment template
-├── package.json           # Dependencies & scripts
-├── IMPLEMENTATION_PLAN.md # Detailed implementation plan
-├── METRICS.md             # Success metrics
-├── MVP_CHECKLIST.md       # Feature checklist
-├── WARP.md                # LLM accountability guidelines
-└── specs/                 # System specifications
-    ├── README.md
-    ├── contracts.md
-    ├── routes.md
-    ├── payments.md
-    └── ...
-```
-
----
-
-## 🎮 Usage Examples
-
-### Example 1: Discovery
-
-```bash
-# Create session
-SESSION_ID=$(curl -s -X POST http://localhost:3000/api/session \
-  -H "Content-Type: application/json" \
-  -d '{"userId": "researcher1"}' | jq -r '.sessionId')
-
-# Search for articles
-curl -X POST http://localhost:3000/api/session/$SESSION_ID/search \
-  -H "Content-Type: application/json" \
-  -d '{
-    "query": "transformer neural networks",
-    "maxResults": 10
-  }' | jq '.articles[] | {title, score, is_oa}'
-```
-
-### Example 2: Enrichment
-
-```bash
-# Enrich articles (use mock DOIs for testing)
-curl -X POST http://localhost:3000/api/session/$SESSION_ID/enrich \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dois": ["10.1234/test", "10.5678/demo"]
-  }' | jq '{successCount, totalCost}'
-```
-
-### Example 3: Budget Check
-
-```bash
-# Check if spend is allowed
-curl -X POST http://localhost:3000/api/policy/can-spend \
-  -H "Content-Type: application/json" \
-  -d '{
-    "amountCents": 100,
-    "sessionId": "'$SESSION_ID'",
-    "provider": "x402"
-  }' | jq '{allow, remainingBudgetCents, reason}'
-```
-
----
-
-## 🐛 Troubleshooting
-
-### Database Connection Issues
-```bash
-# Check Postgres is running
-psql $POSTGRES_URL -c "SELECT 1"
-
-# Re-run migrations
-npm run migrate
-```
-
-### Stripe Webhook Issues
-```bash
-# Get webhook secret from Stripe CLI
-stripe listen --print-secret
-
-# Update .env with the secret
-STRIPE_WEBHOOK_SECRET=whsec_...
-
-# Test webhook
-stripe trigger charge.succeeded
-```
-
-### x402 Seller Not Running
-```bash
-# Start mock seller in separate terminal
-node x402-seller-mock.js
-
-# Verify it's running
-curl http://localhost:3001/health
-```
-
----
-
-## 📚 Documentation
-
-- **IMPLEMENTATION_PLAN.md** - Detailed technical plan
-- **METRICS.md** - Quantitative success criteria
-- **MVP_CHECKLIST.md** - Feature completion status
-- **WARP.md** - LLM accountability guidelines
-- **specs/** - Complete system specifications
-
----
-
-## 🛣️ Roadmap
-
-### ✅ MVP (Weeks 1-2) - COMPLETE
-- Backend API (96% complete)
-- Policy engine
-- x402 payment flow
-- Discovery integration
-- Testing & documentation
-
-### 📋 Beta (Weeks 3-4)
-- Frontend (Next.js)
-- Claude integration
-- Metering dashboards
-- Cost forecasting
-- Multi-provider enrichers
-
-### 🚀 GA (Weeks 5-6)
-- Multi-user support
-- SOC-2 compliance
-- Admin controls
-- Audit exports
-- GDPR delete flow
-
----
-
-## 🤝 Contributing
-
-1. Follow accountability guidelines in `WARP.md`
-2. Validate against metrics in `METRICS.md`
-3. Run tests before committing
-4. Update documentation
-
----
-
-## 📄 License
-
-[License Type] - See LICENSE file
-
----
-
-## 🔗 Links
-
-- [CDP Documentation](https://docs.cdp.coinbase.com/)
-- [Stripe API](https://stripe.com/docs/api)
-- [Crossref API](https://api.crossref.org/)
-- [OpenAlex](https://docs.openalex.org/)
-- [Unpaywall](https://unpaywall.org/products/api)
-
----
-
-## 💡 Support
-
-For issues or questions:
-- Check troubleshooting section
-- Review test scripts for examples
-- See specs/ directory for detailed specifications
-
----
-
-**Built with accountability** - See `WARP.md` for development guidelines
+## How spending is controlled
+
+Before each purchase the policy engine (`policy.js`) reserves the amount, under a database lock, so requests running at the same time cannot overspend.
+
+| Limit | Default | Setting |
+|---|---|---|
+| One purchase | $5 | `POLICY_PER_CALL_MAX_CENTS` |
+| One session | $15 | `POLICY_SESSION_CAP_CENTS` |
+| x402 per day | $30 | `POLICY_PROVIDER_X402_DAILY_CEILING_CENTS` |
+| Everything per day | $50 | `POLICY_DAILY_BUDGET_CENTS` |
+
+A reservation is released if the payment fails, and expires after 15 minutes. If money was sent but the paper never arrived, the money still counts.
+
+### Payment modes
+
+- `X402_PAYMENT_MODE=mock` (default): no money moves. Receipts are labelled as simulated.
+- `X402_PAYMENT_MODE=cdp`: sends USDC from a Coinbase CDP wallet. **This has never been run.** Networks other than a testnet are refused unless `X402_ALLOW_MAINNET=true`.
+
+## API
+
+| Route | Purpose |
+|---|---|
+| `POST /api/session` | Start a session |
+| `GET /api/session/:id` | Status and cost |
+| `DELETE /api/session/:id` | Delete its files and user id. The ledger is kept |
+| `POST /api/upload` | PDF or Markdown, up to 20 MB (`file`, `sessionId`) |
+| `POST /api/session/:id/search` | Find papers: `{query, maxResults, minScore}` |
+| `POST /api/session/:id/enrich` | Buy papers: `{dois: [...]}` |
+| `POST /api/session/:id/synthesize` | Write the report |
+| `GET /api/session/:id/events` | Live progress (server-sent events) |
+| `GET /api/session/:id/export?format=md` | Report as `md`, `html` or `pdf` |
+| `GET /api/session/:id/ledger`, `/artifacts` | Spending, files |
+| `GET /api/policy/budget`, `POST /api/policy/can-spend` | Budget left, budget check |
+| `POST /webhooks/stripe` | Stripe events |
+| `GET /api/admin/costs`, `/forecast`, `/audit` | Need `Authorization: Bearer $ADMIN_TOKEN` |
+
+`npm run retention` lists files 90 or more days old, and deletes them with `-- --apply`. `npm run reconcile -- 2026-01` compares the ledger with Stripe invoices for a month.
+
+## Limits
+
+- **No sign-in.** Except for the admin routes, anyone who can reach the server can use it, and all users share one daily budget. Do not put it on the internet.
+- The mock seller checks the form of a payment proof, not the blockchain.
+- LitPay's x402 exchange is a simple version (pay, then send the transaction hash). It has not been tested with other x402 sellers.
+- Reports have only been tested with a stand-in for Claude. The default model is `claude-haiku-5-5`; set `ANTHROPIC_MODEL` to change it.
+- Files are stored on local disk (`OBJECT_STORE_DIR`). S3 is not supported.
+- The ledger is meant to be kept for 7 years, but nothing archives or backs it up.
+
+## More
+
+- [DEMO.md](DEMO.md): a 7-minute walkthrough
+- [STATUS.md](STATUS.md): what is left before others can use it
+- [docs/generated](docs/generated): architecture, decisions, payment protocol, runbook
+- [specs](specs): the original design. `npm run pack:specs` makes `specs_nolocus_pack.zip`
+
+## License
+
+[MIT](LICENSE)

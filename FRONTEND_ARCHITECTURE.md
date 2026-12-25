@@ -1,5 +1,7 @@
 # LitPay Frontend Architecture
 
+> The original design from November 2025, kept for reference. README.md describes what exists.
+
 **Framework:** Next.js 14+ (App Router)  
 **Version:** 1.0  
 **Last Updated:** 2025-11-15

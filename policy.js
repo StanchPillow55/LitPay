@@ -24,11 +24,11 @@ async function canSpend(amountCents, context) {
   const { sessionId, provider, tag } = context;
 
   // Validate inputs
-  if (!amountCents || amountCents <= 0) {
+  if (!Number.isInteger(amountCents) || amountCents <= 0) {
     return {
       allow: false,
       remainingBudgetCents: 0,
-      reason: 'Amount must be greater than 0'
+      reason: 'Amount must be a whole number of cents greater than 0'
     };
   }
 
@@ -144,6 +144,7 @@ async function canSpend(amountCents, context) {
       }
 
       // 5. Check x402-specific daily ceiling
+      let x402DailyTotal = 0;
       if (provider === 'x402') {
         const x402CommittedResult = await client.query(
           `SELECT COALESCE(SUM(amount_cents), 0) as total
@@ -159,7 +160,7 @@ async function canSpend(amountCents, context) {
            WHERE expires_at > now() AND NOT committed AND provider = 'x402'`
         );
         const x402DailyReserved = parseInt(x402ReservedResult.rows[0].total, 10);
-        const x402DailyTotal = x402DailyCommitted + x402DailyReserved;
+        x402DailyTotal = x402DailyCommitted + x402DailyReserved;
 
         // x402 total already includes the reservation we just created
         if (x402DailyTotal > LIMITS.X402_DAILY_CEILING) {
@@ -183,25 +184,7 @@ async function canSpend(amountCents, context) {
       let remainingBudget = Math.min(remainingDaily, remainingSession);
 
       if (provider === 'x402') {
-        // We already computed x402DailyTotal above, reuse those values
-        const x402CommittedResult = await client.query(
-          `SELECT COALESCE(SUM(amount_cents), 0) as total
-           FROM spend_ledger
-           WHERE created_at >= $1 AND status = 'committed' AND provider = 'x402'`,
-          [today]
-        );
-        const x402DailyCommitted = parseInt(x402CommittedResult.rows[0].total, 10);
-        
-        const x402ReservedResult = await client.query(
-          `SELECT COALESCE(SUM(amount_cents), 0) as total
-           FROM policy_reservations
-           WHERE expires_at > now() AND NOT committed AND provider = 'x402'`
-        );
-        const x402DailyReserved = parseInt(x402ReservedResult.rows[0].total, 10);
-        const x402DailyTotal = x402DailyCommitted + x402DailyReserved;
-        
-        const remainingX402 = LIMITS.X402_DAILY_CEILING - x402DailyTotal;
-        remainingBudget = Math.min(remainingBudget, remainingX402);
+        remainingBudget = Math.min(remainingBudget, LIMITS.X402_DAILY_CEILING - x402DailyTotal);
       }
 
       return {
@@ -232,33 +215,40 @@ async function canSpend(amountCents, context) {
  * @returns {Promise<void>}
  */
 async function commitReservation(reservationId, sessionId, metadata = {}) {
-  try {
-    await db.transaction(async (client) => {
-      // Mark reservation as committed
-      const reservation = await db.reservations.commit(reservationId);
+  await db.transaction(async (client, repos) => {
+    // Same lock as canSpend: without it a concurrent check could read the ledger
+    // before this commit and the reservations after it, and count neither.
+    await client.query('SELECT 1 FROM policy_lock WHERE id = 1 FOR UPDATE');
 
-      if (!reservation) {
-        throw new Error('Reservation not found');
-      }
+    const { rows: [reservation] } = await client.query(
+      `UPDATE policy_reservations SET committed = true
+       WHERE id = $1 AND session_id = $2 AND NOT committed AND expires_at > now()
+       RETURNING *`,
+      [reservationId, sessionId]
+    );
+    if (!reservation) {
+      throw new Error('Reservation not found, expired or already committed');
+    }
 
-      // Create committed ledger entry
-      await db.ledger.create(
-        sessionId,
-        reservation.provider,
-        reservation.amount_cents,
-        'committed',
-        metadata
-      );
+    await repos.ledger.create(
+      sessionId, reservation.provider, reservation.amount_cents, 'committed', metadata
+    );
+    await repos.sessions.updateCost(sessionId, reservation.amount_cents);
+  });
+}
 
-      // Update session total cost
-      await db.sessions.updateCost(sessionId, reservation.amount_cents);
+/**
+ * Record money that has already left the wallet but whose reservation can no
+ * longer be committed. The spend must count against the budget either way.
+ */
+async function recordUnreservedSpend(sessionId, provider, amountCents, metadata = {}) {
+  await db.transaction(async (client, repos) => {
+    await client.query('SELECT 1 FROM policy_lock WHERE id = 1 FOR UPDATE');
+    await repos.ledger.create(sessionId, provider, amountCents, 'committed', {
+      ...metadata, unreserved: true
     });
-
-    console.log(`✅ Committed reservation ${reservationId}`);
-  } catch (err) {
-    console.error('❌ Failed to commit reservation:', err);
-    throw err;
-  }
+    await repos.sessions.updateCost(sessionId, amountCents);
+  });
 }
 
 /**
@@ -270,28 +260,18 @@ async function commitReservation(reservationId, sessionId, metadata = {}) {
  * @returns {Promise<void>}
  */
 async function releaseReservation(reservationId, sessionId, metadata = {}) {
-  try {
-    const reservation = await db.reservations.getById(reservationId);
-    
+  await db.transaction(async (client, repos) => {
+    const { rows: [reservation] } = await client.query(
+      `DELETE FROM policy_reservations
+       WHERE id = $1 AND session_id = $2 AND NOT committed RETURNING *`,
+      [reservationId, sessionId]
+    );
     if (reservation) {
-      // Log failed spend attempt
-      await db.ledger.create(
-        sessionId,
-        reservation.provider,
-        reservation.amount_cents,
-        'failed',
-        metadata
+      await repos.ledger.create(
+        sessionId, reservation.provider, reservation.amount_cents, 'failed', metadata
       );
-
-      // Delete reservation
-      await db.reservations.release(reservationId);
-      
-      console.log(`🗑️  Released reservation ${reservationId}`);
     }
-  } catch (err) {
-    console.error('❌ Failed to release reservation:', err);
-    throw err;
-  }
+  });
 }
 
 /**
@@ -359,20 +339,12 @@ async function cleanupExpiredReservations() {
   }
 }
 
-// Add missing getById function to reservations
-db.reservations.getById = async function(id) {
-  const result = await db.query(
-    'SELECT * FROM policy_reservations WHERE id = $1',
-    [id]
-  );
-  return result.rows[0];
-};
-
 module.exports = {
   LIMITS,
   canSpend,
   commitReservation,
   releaseReservation,
+  recordUnreservedSpend,
   getBudgetStatus,
   cleanupExpiredReservations
 };

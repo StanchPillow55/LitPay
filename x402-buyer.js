@@ -2,7 +2,10 @@ require('dotenv').config();
 const { Coinbase, Wallet } = require('@coinbase/coinbase-sdk');
 const axios = require('axios');
 const policy = require('./policy');
+const crypto = require('crypto');
 const db = require('./db');
+
+const TIMEOUT_MS = 15000;
 
 // Initialize Coinbase SDK
 let coinbaseConfigured = false;
@@ -40,7 +43,8 @@ async function initializeCDP() {
       const walletData = buyerWallet.export();
       const fs = require('fs');
       const walletFile = `buyer-wallet-${buyerWallet.getId()}.json`;
-      fs.writeFileSync(walletFile, JSON.stringify(walletData, null, 2));
+      // Holds the wallet seed: readable by the owner only
+      fs.writeFileSync(walletFile, JSON.stringify(walletData, null, 2), { mode: 0o600 });
       
       console.log('✅ Created new CDP buyer wallet:', buyerWallet.getId());
       console.log('   Address:', await buyerWallet.getDefaultAddress());
@@ -53,236 +57,143 @@ async function initializeCDP() {
   }
 }
 
+// How to pay. Each payer returns a transaction hash once the payment is final.
+const payers = {
+  // No money moves. The hash is random and only the mock seller accepts it.
+  async mock() {
+    return `0x${crypto.randomBytes(32).toString('hex')}`;
+  },
+
+  // Sends USDC from the CDP wallet. Refuses mainnet unless explicitly allowed.
+  async cdp({ price, payTo }) {
+    const network = process.env.CDP_NETWORK || 'base-sepolia';
+    if (!network.endsWith('-sepolia') && process.env.X402_ALLOW_MAINNET !== 'true') {
+      throw new Error(`Refusing to pay on ${network}: set X402_ALLOW_MAINNET=true to spend real money`);
+    }
+    await initializeCDP();
+    const transfer = await buyerWallet.createTransfer({
+      amount: price,
+      assetId: Coinbase.assets.Usdc,
+      destination: payTo
+    });
+    try {
+      await transfer.wait();
+    } catch (err) {
+      // A transfer that was broadcast may still land after a timeout, so treat
+      // it as spent. Only a transfer with no hash is safe to call unpaid.
+      if (!transfer.getTransactionHash()) throw err;
+    }
+    if (transfer.getStatus() === 'failed') throw new Error('Transfer failed on chain');
+    return transfer.getTransactionHash();
+  }
+};
+
+function defaultPayer() {
+  const mode = process.env.X402_PAYMENT_MODE || 'mock';
+  if (!Object.hasOwn(payers, mode)) throw new Error(`Unknown X402_PAYMENT_MODE: ${mode}`);
+  return payers[mode];
+}
+
 /**
- * Execute x402 payment flow
- * 
+ * Buy one resource: request, 402, policy check, pay, retry with proof, commit.
+ *
  * @param {string} url - Enrichment endpoint URL
  * @param {string} sessionId - Session ID for tracking
  * @param {Object} params - Query parameters (e.g., { doi: '10.1234/xyz' })
- * @returns {Promise<{success: boolean, data?: any, cost?: number, txHash?: string, error?: string}>}
+ * @param {Object} [options]
+ * @param {Function} [options.pay] - Payer; defaults to X402_PAYMENT_MODE
+ * @returns {Promise<{success: boolean, cost: number, data?: any, txHash?: string, error?: string}>}
+ *   `cost` is what was actually spent, which can be above 0 when `success` is false.
  */
-async function executePaymentFlow(url, sessionId, params = {}) {
-  await initializeCDP();
-
+async function executePaymentFlow(url, sessionId, params = {}, { pay = defaultPayer() } = {}) {
   const startTime = Date.now();
+  const headers = { 'x-client-id': 'litpay-buyer' };
   let reservationId = null;
-  let estimatedCostCents = 100; // Default estimate: $0.01 = 1¢
+  let txHash = null;
+  let costCents = 0;
+  let receipt = {};
 
   try {
-    console.log(`\n🔄 Starting x402 flow for session ${sessionId}`);
-    console.log(`   URL: ${url}`);
-    console.log(`   Params:`, params);
-
-    // Step 1: Make unauthenticated request to get payment details
-    console.log('\n1️⃣  Making unauthenticated request...');
-    let response;
-    
-    try {
-      response = await axios.get(url, {
-        params,
-        headers: {
-          'x-client-id': 'litpay-buyer'
-        },
-        validateStatus: (status) => status === 402 || status === 200
-      });
-    } catch (err) {
-      console.error('❌ Initial request failed:', err.message);
-      throw new Error(`Endpoint unreachable: ${err.message}`);
+    const first = await axios.get(url, {
+      params, headers, timeout: TIMEOUT_MS,
+      validateStatus: (status) => status === 402 || status === 200
+    });
+    if (first.status === 200) { // open access
+      return { success: true, data: first.data, cost: 0, duration: Date.now() - startTime };
     }
 
-    // Step 2: Handle 402 Payment Required
-    if (response.status === 402) {
-      console.log('💳 Received 402 Payment Required');
-
-      // Parse payment details from response
-      const paymentDetails = response.data;
-      console.log('   Payment details:', paymentDetails);
-
-      if (!paymentDetails.price || !paymentDetails.payTo) {
-        throw new Error('Invalid 402 response: missing price or payTo');
-      }
-
-      // Convert price to cents (assuming price is in ETH or similar)
-      // For demo purposes, treating price as cents directly
-      estimatedCostCents = Math.round(parseFloat(paymentDetails.price) * 100);
-
-      if (estimatedCostCents > 500) {
-        throw new Error(`Price ${estimatedCostCents}¢ exceeds per-call maximum of 500¢`);
-      }
-
-      // Step 3: Check policy budget
-      console.log(`\n2️⃣  Checking policy: ${estimatedCostCents}¢`);
-      const policyResult = await policy.canSpend(estimatedCostCents, {
-        sessionId,
-        provider: 'x402',
-        tag: 'enrichment'
-      });
-
-      if (!policyResult.allow) {
-        console.log(`❌ Policy denied: ${policyResult.reason}`);
-        return {
-          success: false,
-          error: `Budget check failed: ${policyResult.reason}`,
-          cost: 0
-        };
-      }
-
-      reservationId = policyResult.reservationId;
-      console.log(`✅ Policy approved (reservation: ${reservationId})`);
-      console.log(`   Remaining budget: ${policyResult.remainingBudgetCents}¢`);
-
-      // Step 4: Create and sign payment with CDP wallet
-      console.log('\n3️⃣  Signing payment with CDP wallet...');
-      
-      const defaultAddress = await buyerWallet.getDefaultAddress();
-      
-      // Create transfer
-      const transfer = await defaultAddress.invokeContract({
-        contractAddress: paymentDetails.payTo,
-        method: 'transfer',
-        args: {
-          amount: paymentDetails.price,
-          assetId: paymentDetails.assetId || 'eth'
-        }
-      });
-
-      // Wait for confirmation
-      console.log('   Waiting for transaction confirmation...');
-      await transfer.wait();
-
-      const txHash = transfer.getTransactionHash();
-      console.log(`✅ Payment confirmed: ${txHash}`);
-
-      // Step 5: Retry request with payment proof
-      console.log('\n4️⃣  Retrying with payment proof...');
-      response = await axios.get(url, {
-        params,
-        headers: {
-          'x-client-id': 'litpay-buyer',
-          'X-PAYMENT': txHash,
-          'X-PAYMENT-NETWORK': process.env.CDP_NETWORK || 'base-sepolia'
-        }
-      });
-
-      if (response.status !== 200) {
-        throw new Error(`Payment accepted but request failed: ${response.status}`);
-      }
-
-      // Step 6: Commit reservation
-      console.log('\n5️⃣  Committing reservation...');
-      await policy.commitReservation(reservationId, sessionId, {
-        txHash,
-        url,
-        params,
-        price: paymentDetails.price,
-        payTo: paymentDetails.payTo,
-        timestamp: new Date().toISOString()
-      });
-
-      const duration = Date.now() - startTime;
-      console.log(`\n✅ x402 flow complete in ${duration}ms`);
-      console.log(`   Cost: ${estimatedCostCents}¢`);
-      console.log(`   TX: ${txHash}`);
-
-      return {
-        success: true,
-        data: response.data,
-        cost: estimatedCostCents,
-        txHash,
-        duration
-      };
-
-    } else if (response.status === 200) {
-      // Step 2b: Request succeeded without payment (open access)
-      console.log('✅ Received 200 OK (no payment required)');
-      
-      const duration = Date.now() - startTime;
-      console.log(`\n✅ x402 flow complete in ${duration}ms (open access)`);
-
-      return {
-        success: true,
-        data: response.data,
-        cost: 0,
-        duration
-      };
-    } else {
-      throw new Error(`Unexpected status: ${response.status}`);
+    const { price, payTo } = first.data;
+    costCents = Math.ceil(Math.round(Number(price) * 1e6) / 1e4); // dollars to whole cents, never under
+    if (!payTo || !(costCents > 0)) {
+      throw new Error('Invalid 402 response: missing price or payTo');
     }
 
+    const decision = await policy.canSpend(costCents, { sessionId, provider: 'x402', tag: 'enrichment' });
+    if (!decision.allow) {
+      return { success: false, error: `Budget check failed: ${decision.reason}`, cost: 0 };
+    }
+    reservationId = decision.reservationId;
+
+    txHash = await pay({ price: Number(price), payTo, network: first.data.network });
+    receipt = { ...params, txHash, simulated: pay === payers.mock, url, price, payTo, timestamp: new Date().toISOString() };
+
+    const paid = await axios.get(url, {
+      params, timeout: TIMEOUT_MS,
+      headers: {
+        ...headers,
+        'X-PAYMENT': txHash,
+        'X-PAYMENT-AMOUNT': String(price),
+        'X-PAYMENT-NETWORK': process.env.CDP_NETWORK || 'base-sepolia'
+      }
+    });
+
+    await settle(reservationId, sessionId, costCents, receipt);
+    return { success: true, data: paid.data, cost: costCents, txHash, duration: Date.now() - startTime };
   } catch (err) {
-    console.error(`\n❌ x402 flow failed: ${err.message}`);
-
-    // Release reservation if it was created
-    if (reservationId) {
-      console.log('🗑️  Releasing reservation due to error...');
-      try {
-        await policy.releaseReservation(reservationId, sessionId, {
-          error: err.message,
-          timestamp: new Date().toISOString()
-        });
-      } catch (releaseErr) {
-        console.error('Failed to release reservation:', releaseErr.message);
-      }
+    const error = err.response?.data?.error || err.message;
+    if (txHash && reservationId) {
+      // The money is gone even though the content did not arrive. Count it.
+      await settle(reservationId, sessionId, costCents, { ...receipt, delivered: false, error });
+      return { success: false, error: `Paid but not delivered: ${error}`, cost: costCents, txHash };
     }
+    if (reservationId) {
+      await policy.releaseReservation(reservationId, sessionId, { ...params, error });
+    }
+    return { success: false, error, cost: 0 };
+  }
+}
 
-    return {
-      success: false,
-      error: err.message,
-      cost: 0
-    };
+/** Record a completed payment, even if its reservation expired while paying. */
+async function settle(reservationId, sessionId, costCents, metadata) {
+  try {
+    await policy.commitReservation(reservationId, sessionId, metadata);
+  } catch (err) {
+    if (!/expired or already committed/.test(err.message)) throw err;
+    const { rows } = await db.query(
+      "SELECT 1 FROM spend_ledger WHERE session_id = $1 AND metadata->>'txHash' = $2",
+      [sessionId, metadata.txHash]
+    );
+    if (!rows.length) await policy.recordUnreservedSpend(sessionId, 'x402', costCents, metadata);
   }
 }
 
 /**
- * Batch enrichment with multiple DOIs
- * 
- * @param {string} baseUrl - Base enrichment URL
- * @param {string[]} dois - Array of DOIs to enrich
- * @param {string} sessionId - Session ID
- * @returns {Promise<{results: Array, totalCost: number, successCount: number}>}
+ * Enrich several DOIs in order.
+ * @param {Object} [options] - `pay`, plus `onResult(result)` after each DOI
  */
-async function batchEnrich(baseUrl, dois, sessionId) {
-  console.log(`\n📦 Starting batch enrichment for ${dois.length} DOIs`);
-  
+async function batchEnrich(baseUrl, dois, sessionId, { onResult = () => {}, ...options } = {}) {
   const results = [];
-  let totalCost = 0;
-  let successCount = 0;
-
-  for (let i = 0; i < dois.length; i++) {
-    const doi = dois[i];
-    console.log(`\n[${i + 1}/${dois.length}] Processing DOI: ${doi}`);
-
-    const result = await executePaymentFlow(baseUrl, sessionId, { doi });
-    
-    results.push({
-      doi,
-      success: result.success,
-      data: result.data,
-      cost: result.cost,
-      txHash: result.txHash,
-      error: result.error
-    });
-
-    if (result.success) {
-      successCount++;
-      totalCost += result.cost || 0;
-    }
-
-    // Small delay between requests
-    if (i < dois.length - 1) {
-      await new Promise(resolve => setTimeout(resolve, 500));
-    }
+  for (const doi of dois) {
+    const result = { doi, provider: 'x402', ...await executePaymentFlow(baseUrl, sessionId, { doi }, options) };
+    results.push(result);
+    await onResult(result);
   }
-
-  console.log(`\n📊 Batch enrichment complete:`);
-  console.log(`   Success: ${successCount}/${dois.length}`);
-  console.log(`   Total cost: ${totalCost}¢`);
-
+  const successCount = results.filter((r) => r.success).length;
   return {
     results,
-    totalCost,
+    totalCost: results.reduce((sum, r) => sum + r.cost, 0),
     successCount,
-    failureCount: dois.length - successCount
+    failureCount: results.length - successCount
   };
 }
 
@@ -304,6 +215,7 @@ async function getWalletInfo() {
 }
 
 module.exports = {
+  payers,
   executePaymentFlow,
   batchEnrich,
   getWalletInfo,

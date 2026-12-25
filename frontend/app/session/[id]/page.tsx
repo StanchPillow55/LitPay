@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api-client';
-import type { Session, ProgressEvent, LedgerEntry } from '@/types/api';
+import type { Article, Session, ProgressEvent, LedgerEntry } from '@/types/api';
 import { ProgressSteps } from '@/components/session/ProgressSteps';
 import { LiveLog } from '@/components/session/LiveLog';
 import { CostBreakdown } from '@/components/session/CostBreakdown';
@@ -23,7 +23,9 @@ export default function SessionPage({ params }: PageProps) {
   const [error, setError] = useState<string | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [enriching, setEnriching] = useState(false);
-  const [articles, setArticles] = useState<any[]>([]);
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [enrichTotal, setEnrichTotal] = useState(0);
+  const [articles, setArticles] = useState<Article[]>([]);
   const [researchQuery, setResearchQuery] = useState<string>('');
 
   // Load session data
@@ -32,17 +34,16 @@ export default function SessionPage({ params }: PageProps) {
       try {
         const sessionData = await api.getSession(id);
         setSession(sessionData);
+        if (sessionData.status === 'completed') setCurrentStep('completed');
         
         const ledgerData = await api.getLedger(id);
         setLedger(ledgerData);
         
         // Get extracted query from uploaded file artifact
         const artifacts = await api.getArtifacts(id);
-        const uploadArtifact = artifacts.find((a: any) => a.type === 'upload');
-        if (uploadArtifact?.metadata?.extractedQuery) {
-          setResearchQuery(uploadArtifact.metadata.extractedQuery);
-        }
-        
+        const query = artifacts.map((a) => a.metadata.query || a.metadata.extractedQuery).find(Boolean);
+        if (query) setResearchQuery(query);
+
         setLoading(false);
       } catch (err: any) {
         setError(err.response?.data?.error || 'Failed to load session');
@@ -52,15 +53,26 @@ export default function SessionPage({ params }: PageProps) {
 
     loadSession();
 
-    // Poll for updates every 2 seconds (simple approach for MVP)
-    const interval = setInterval(loadSession, 2000);
-    return () => clearInterval(interval);
+    // Live updates from the server. The browser reconnects by itself if the
+    // connection drops.
+    const source = new EventSource(api.eventsUrl(id));
+    source.addEventListener('session', (e) => {
+      const next: Session = JSON.parse((e as MessageEvent).data);
+      setSession(prev => (prev ? { ...prev, ...next, budget: prev.budget } : next));
+    });
+    source.addEventListener('progress', (e) => {
+      const event: ProgressEvent = JSON.parse((e as MessageEvent).data);
+      setEvents(prev => [...prev, event]);
+      if (event.type === 'enrichment') api.getLedger(id).then(setLedger).catch(() => {});
+    });
+    return () => source.close();
   }, [id]);
 
   // Start discovery workflow
   const handleStartDiscovery = async () => {
     if (!session || !researchQuery) return;
 
+    setError(null);
     setDiscovering(true);
     setCurrentStep('discovery');
 
@@ -69,22 +81,11 @@ export default function SessionPage({ params }: PageProps) {
       const searchResults = await api.search(session.id, researchQuery);
       setArticles(searchResults.articles);
 
-      // Add discovery event
-      setEvents(prev => [...prev, {
-        type: 'discovery',
-        status: searchResults.articles.length > 0 ? 'completed' : 'failed',
-        message: searchResults.articles.length > 0 
-          ? `Discovery completed - found ${searchResults.articles.length} papers`
-          : 'No papers found matching your query. Try a different search.',
-        metadata: { count: searchResults.articles.length },
-        timestamp: new Date().toISOString()
-      }]);
-
       setDiscovering(false);
 
       // Only proceed to enrichment if papers were found
       if (searchResults.articles.length === 0) {
-        setError('No papers found. Please try uploading a file with a different research topic.');
+        setError('No papers scored high enough. Try a different query.');
         return;
       }
 
@@ -115,58 +116,42 @@ export default function SessionPage({ params }: PageProps) {
     }
 
     setEnriching(true);
+    setEnrichTotal(dois.length);
 
     try {
-      console.log('Enriching DOIs:', dois);
       const enrichResponse = await api.enrich(session.id, dois);
 
-      // Add enrichment events from results array
-      enrichResponse.results.forEach((result: any) => {
-        setEvents(prev => [...prev, {
-          type: 'enrichment',
-          status: result.success ? 'completed' : 'failed',
-          message: result.success ? `Enriched ${result.doi}` : `Failed: ${result.error}`,
-          metadata: {
-            doi: result.doi,
-            cost: result.cost,
-            txHash: result.txHash
-          },
-          timestamp: new Date().toISOString()
-        }]);
-      });
+      if (enrichResponse.successCount === 0) {
+        setError(enrichResponse.results[0]?.error || 'No papers could be purchased');
+        setCurrentStep('discovery');
+        setEnriching(false);
+        return;
+      }
 
       setCurrentStep('synthesis');
       setEnriching(false);
 
-      // Add synthesis event
-      setEvents(prev => [...prev, {
-        type: 'synthesis',
-        status: 'started',
-        message: 'Generating research report...',
-        timestamp: new Date().toISOString()
-      }]);
-
-      // Call synthesis API
-      await api.synthesize(session.id);
-
-      // Add synthesis completed event
-      setEvents(prev => [...prev, {
-        type: 'synthesis',
-        status: 'completed',
-        message: 'Report generated successfully',
-        timestamp: new Date().toISOString()
-      }]);
-
-      setCurrentStep('completed');
-
-      // Refresh session and ledger
-      const updatedSession = await api.getSession(session.id);
-      setSession(updatedSession);
-      const updatedLedger = await api.getLedger(session.id);
-      setLedger(updatedLedger);
+      await handleSynthesis();
     } catch (err: any) {
       setError(err.response?.data?.error || 'Enrichment failed');
+      setCurrentStep('discovery');
       setEnriching(false);
+    }
+  };
+
+  // Writes the report. Can be retried without buying the papers again.
+  const handleSynthesis = async () => {
+    setError(null);
+    setSynthesizing(true);
+    try {
+      await api.synthesize(id);
+      setSession(await api.getSession(id));
+      setLedger(await api.getLedger(id));
+      setCurrentStep('completed');
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Synthesis failed');
+    } finally {
+      setSynthesizing(false);
     }
   };
 
@@ -184,7 +169,7 @@ export default function SessionPage({ params }: PageProps) {
     );
   }
 
-  if (error || !session) {
+  if (!session) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="bg-red-50 border border-red-200 rounded-lg p-6">
@@ -203,8 +188,8 @@ export default function SessionPage({ params }: PageProps) {
           <p className="text-sm text-gray-500 mt-1">Session ID: {id.substring(0, 8)}...</p>
         </div>
         <BudgetPill 
-          remainingCents={1500 - session.totalCostCents} 
-          totalCents={1500} 
+          remainingCents={(session.budget?.session.limit ?? 1500) - session.totalCostCents}
+          totalCents={session.budget?.session.limit ?? 1500}
         />
       </div>
 
@@ -216,7 +201,7 @@ export default function SessionPage({ params }: PageProps) {
             currentStep={currentStep}
             discoveryComplete={events.some(e => e.type === 'discovery' && e.status === 'completed')}
             enrichmentCount={ledger.filter(e => e.status === 'committed').length}
-            enrichmentTotal={15}
+            enrichmentTotal={enrichTotal}
           />
           
           <div className="mt-6">
@@ -228,24 +213,40 @@ export default function SessionPage({ params }: PageProps) {
         <div className="lg:col-span-2">
           <LiveLog events={events} />
 
+          {error && (
+            <div role="alert" className="mt-6 bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-800">
+              {error}
+            </div>
+          )}
+
           {/* Workflow Controls */}
           <div className="mt-6 space-y-3">
-            {researchQuery && (
-              <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4 mb-4">
-                <p className="text-sm font-medium text-indigo-900">Research Query</p>
-                <p className="text-sm text-indigo-700 mt-1">{researchQuery}</p>
-              </div>
-            )}
-            
-            {currentStep === 'discovery' && events.length === 0 && (
+            <label className="block bg-indigo-50 border border-indigo-200 rounded-lg p-4 mb-4">
+              <span className="text-sm font-medium text-indigo-900">Research query</span>
+              <input
+                className="mt-1 w-full rounded border border-indigo-200 bg-white px-3 py-2 text-sm text-gray-900"
+                value={researchQuery}
+                onChange={(e) => setResearchQuery(e.target.value)}
+                placeholder="No query could be read from the file. Type one here."
+                disabled={currentStep !== 'discovery' || discovering}
+              />
+            </label>
+
+            {currentStep === 'discovery' && (
               <Button
                 size="lg"
                 className="w-full"
                 onClick={handleStartDiscovery}
                 loading={discovering}
-                disabled={discovering || !researchQuery}
+                disabled={discovering || !researchQuery.trim()}
               >
                 {discovering ? 'Discovering Papers...' : 'Start Discovery'}
+              </Button>
+            )}
+
+            {currentStep === 'synthesis' && !synthesizing && !enriching && (
+              <Button size="lg" className="w-full" onClick={handleSynthesis}>
+                Try the report again
               </Button>
             )}
 
@@ -253,7 +254,7 @@ export default function SessionPage({ params }: PageProps) {
               <div className="bg-white rounded-lg shadow-sm p-4">
                 <h3 className="font-semibold text-gray-900 mb-2">Discovered Papers</h3>
                 <div className="text-sm text-gray-600 space-y-1">
-                  {articles.slice(0, 5).map((article: any, i: number) => (
+                  {articles.slice(0, 5).map((article, i) => (
                     <div key={i} className="flex justify-between">
                       <span className="truncate">{article.title}</span>
                       <span className="text-xs text-gray-500 ml-2">Score: {(article.score * 100).toFixed(0)}%</span>

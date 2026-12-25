@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TB
     subgraph Frontend["Frontend (Next.js 14)"]
-        UI[Web UI<br/>Port 3001]
+        UI[Web UI<br/>Port 3002]
     end
     
     subgraph Backend["Backend (Express.js)"]
@@ -46,7 +46,6 @@ flowchart TB
 ## 🧩 Major Components
 
 ### 1. Express API Server (`server.js`)
-**Lines:** ~400 | **Evidence:** `server.js:1-200`
 
 **Responsibilities:**
 - HTTP routing (REST API)
@@ -65,8 +64,9 @@ flowchart TB
 | `/api/policy/can-spend` | POST | Budget check |
 | `/webhooks/stripe` | POST | Stripe event handler |
 
+The README has the full list. Files are stored by `lib/storage.js`, reports are written by `lib/synthesis.js` and exported by `lib/exporter.js`, and costs come from `lib/analytics.js`.
+
 ### 2. Policy Engine (`policy.js`)
-**Lines:** ~297 | **Evidence:** `policy.js:23-200`
 
 **Purpose:** Enforce budget limits with concurrency safety
 
@@ -80,12 +80,10 @@ flowchart TB
 7. Return `allow: true` with `reservationId`
 
 **Concurrency Safety:**
-- Uses PostgreSQL advisory locks to serialize concurrent budget checks
+- Uses one locked row in `policy_lock` to serialize concurrent budget checks
 - Reservation-before-check pattern prevents race conditions
-- **Evidence:** `policy.js:53-61` — "Acquire exclusive row lock on sentinel row"
-
+- 
 ### 3. Database Layer (`db.js`)
-**Lines:** ~323 | **Evidence:** `db.js:1-200`
 
 **Connection Pool:**
 - Max connections: 20
@@ -101,18 +99,18 @@ flowchart TB
 - `invoices` — Stripe billing records
 
 ### 4. x402 Buyer (`x402-buyer.js`)
-**Lines:** ~311
+
 
 **Flow:**
 1. Receive 402 Payment Required from seller
-2. Parse `x402-price` and `x402-address` headers
+2. Read the price, address and network from the response body
 3. Check budget via policy engine
-4. Execute CDP payment (base-sepolia network)
-5. Retry original request with `x402-receipt` header
-6. Commit reservation to ledger
+4. Pay: simulated by default, or USDC through CDP
+5. Retry original request with the transaction hash in `X-PAYMENT`
+6. Commit the reservation to the ledger. If the money was sent but the content failed, it still counts
 
 ### 5. Discovery Module (`discovery.js`)
-**Lines:** ~290
+
 
 **Sources:**
 - Crossref (primary bibliographic data)
@@ -120,10 +118,10 @@ flowchart TB
 - Unpaywall (open access status)
 
 **Utility Scoring Algorithm:**
-- Relevance weight: 40%
+- Relevance: 45%
 - Citation count: 25%
 - Open access bonus: 15%
-- Recency: 20%
+- Recency: 15%
 
 ---
 
@@ -135,7 +133,7 @@ flowchart TB
 sessions
 ├── id (UUID, PK)
 ├── user_id (VARCHAR)
-├── status (ENUM: active, completed, error)
+├── status (active, completed, failed)
 ├── total_cost_cents (INT)
 ├── created_at, updated_at
 
@@ -164,7 +162,7 @@ artifacts
 ├── metadata (JSONB)
 ```
 
-**Retention:** 7-year audit trail for `spend_ledger`
+**Retention:** uploads and reports 90 days (`npm run retention`). The ledger is never deleted by the app, but nothing archives it
 **Evidence:** `README.md:190-197`
 
 ---
@@ -219,9 +217,8 @@ canSpend(amount, {sessionId, provider})
 
 ### Current Bottlenecks
 1. **Policy lock contention** — Single row lock serializes all budget checks
-   - Mitigation: Low-latency checks (~50ms avg)
-   - **Evidence:** `policy.js:59-61` logs contention >100ms
-
+   - Mitigation: short transactions
+   - 
 2. **PostgreSQL connection pool** — 20 max connections
    - Mitigation: Short-lived transactions
 

@@ -2,9 +2,9 @@ require('dotenv').config();
 const axios = require('axios');
 
 // API endpoints
-const CROSSREF_API = 'https://api.crossref.org/works';
-const OPENALEX_API = 'https://api.openalex.org/works';
-const UNPAYWALL_API = 'https://api.unpaywall.org/v2';
+const CROSSREF_API = process.env.CROSSREF_API_URL || 'https://api.crossref.org/works';
+const OPENALEX_API = process.env.OPENALEX_API_URL || 'https://api.openalex.org/works';
+const UNPAYWALL_API = process.env.UNPAYWALL_API_URL || 'https://api.unpaywall.org/v2';
 
 // Required email for polite pool access
 const CONTACT_EMAIL = process.env.RESEARCH_CONTACT_EMAIL || 'research@litpay.example.com';
@@ -19,7 +19,7 @@ const CONTACT_EMAIL = process.env.RESEARCH_CONTACT_EMAIL || 'research@litpay.exa
  */
 function calculateScore(article, query) {
   // Relevance: simple keyword matching (0-1)
-  const queryTerms = query.toLowerCase().split(/\s+/);
+  const queryTerms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const titleLower = (article.title || '').toLowerCase();
   const abstractLower = (article.abstract || '').toLowerCase();
   
@@ -73,7 +73,7 @@ async function searchCrossref(query, rows = 10) {
     return items.map(item => ({
       doi: item.DOI,
       title: item.title?.[0] || 'Untitled',
-      authors: item.author?.map(a => `${a.given} ${a.family}`.trim()) || [],
+      authors: item.author?.map(a => [a.given, a.family].filter(Boolean).join(' ')) || [],
       year: item.published?.['date-parts']?.[0]?.[0] || null,
       journal: item['container-title']?.[0] || 'Unknown',
       citations: item['is-referenced-by-count'] || 0,
@@ -197,24 +197,15 @@ async function discover(query, options = {}) {
   if (checkOA) {
     console.log('   Checking Unpaywall for OA status...');
     
-    const oaChecks = articles.map(async article => {
-      if (!article.is_oa && article.doi) {
-        const oaData = await checkUnpaywall(article.doi);
-        article.is_oa = oaData.is_oa;
-        article.oa_url = oaData.oa_url;
-        article.oa_status = oaData.oa_status;
-      }
-      return article;
-    });
+    const pending = articles.filter(article => !article.is_oa);
 
     // Process in batches to avoid rate limiting
     const batchSize = 5;
-    for (let i = 0; i < oaChecks.length; i += batchSize) {
-      const batch = oaChecks.slice(i, i + batchSize);
-      await Promise.all(batch);
-      if (i + batchSize < oaChecks.length) {
-        await new Promise(resolve => setTimeout(resolve, 200)); // Small delay
-      }
+    for (let i = 0; i < pending.length; i += batchSize) {
+      if (i > 0) await new Promise(resolve => setTimeout(resolve, 200)); // Small delay
+      await Promise.all(pending.slice(i, i + batchSize).map(async article => {
+        Object.assign(article, await checkUnpaywall(article.doi));
+      }));
     }
 
     const oaCount = articles.filter(a => a.is_oa).length;
